@@ -136,7 +136,9 @@ class MaxClient:
 
     async def send_message(self, chat_id, text, attachments=None, *, forward_mid=None, format=None):
         chat = self._chat_id(chat_id)
-        if not isinstance(text, str) or not text or len(text.encode('utf-16-le')) // 2 > 4000:
+        if not isinstance(text, str) or len(text.encode('utf-16-le')) // 2 > 4000:
+            raise ValueError('Текст карточки должен содержать от 1 до 4000 символов UTF-16.')
+        if not text and not attachments and forward_mid is None:
             raise ValueError('Текст карточки должен содержать от 1 до 4000 символов UTF-16.')
         if forward_mid is not None and (not isinstance(forward_mid, str) or not forward_mid.strip()):
             raise ValueError('Некорректный ID исходного сообщения.')

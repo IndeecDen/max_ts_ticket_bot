@@ -9,11 +9,16 @@ import time
 import tempfile
 from pathlib import Path
 
+import logging
+
 from app.services import autoclean
 from app.services.notices import active_texts
 from app.services.user_names import display_name
 from app.adapters.max.client import MaxAPIError
 from app.storage.delivery_lock import DeliveryLock, DeliveryBusy
+
+
+log = logging.getLogger('max_ticket_bot.delivery')
 
 
 def clip(text, limit=3900):
@@ -168,6 +173,11 @@ class DeliveryQueue:
             conn.execute('UPDATE delivery_slots SET next_at_ms=max(next_at_ms,?) WHERE chat_id=?',
                          (now + max(1000, delay), job['chat_id']))
 
+    def _archive(self, job_id, now):
+        with self.store.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute("UPDATE outbox SET archived_at_ms=? WHERE id=? AND state='failed'", (now, job_id))
+
     @staticmethod
     def _report_bytes(raw):
         from app.services.excel_export import export_statistics
@@ -272,7 +282,15 @@ class DeliveryQueue:
                             min(3600000, 5000 * 2 ** min(job['attempts'] - 1, 10))) if state == 'pending' else 0
                 await asyncio.to_thread(self._finish, job, state, clock(), None,
                                         f'http_{exc.status}' if exc.status else 'transport_or_response', delay)
+                # A forward whose source message is gone can never succeed; keep it out of
+                # health alerts instead of leaving a permanently red row behind.
+                if state == 'failed' and exc.status in (400, 404) and str(job['destination']).startswith('original:'):
+                    await asyncio.to_thread(self._archive, job['id'], clock())
                 return state
+            except (ValueError, TypeError, KeyError) as exc:
+                log.warning('Задача %s (%s) отклонена валидацией: %s', job['id'], job['destination'], exc)
+                await asyncio.to_thread(self._finish, job, 'failed', clock(), None, 'validation')
+                return 'failed'
             # Cancellation or process death leaves 'sending' for manual reconciliation.
             # Never automatically repeat a POST whose delivery cannot be established.
             await asyncio.to_thread(self._finish, job, 'sent', clock(), mid)
